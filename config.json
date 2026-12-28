@@ -2,6 +2,9 @@
   "feed_url": "https://www.postielkypostele.sk/fotky5348/xml/facebook.xml",
   "public_base_url": "https://postielkypostele.github.io/katalog-ramiky",
 
+  "heureka_url": "https://www.postielkypostele.sk/fotky5348/xml/heureka_sk.xml",
+  "novy_vzhlad_od": "2027-01-01",
+
   "akcia": {
     "aktivna": true,
     "od": "2026-10-01",

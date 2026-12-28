@@ -8,12 +8,12 @@ E-shop sa nemeni - menia sa len obrazky v reklamach.
 Spustenie:  python generate.py [--limit N] [--only ID,ID]
 Vystup:     site/img/<id>.jpg, site/feed.csv, site/index.html
 """
-import argparse, csv, datetime as dt, io, json, re, sys, unicodedata
+import argparse, csv, datetime as dt, io, json, os, re, sys, unicodedata
 import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageFilter
 
 ROOT = Path(__file__).resolve().parent
 A = ROOT / "assets"
@@ -27,6 +27,13 @@ INK = (29, 36, 51)
 CREAM = (251, 246, 238)
 GREY = (138, 132, 120)
 GREEN = (31, 157, 85)
+BLUE = (43, 143, 214)
+PILL = (247, 147, 30)
+
+
+def dnes():
+    """Dnesny datum; na skusku sa da nastavit cez RAMIKY_DATUM=RRRR-MM-DD."""
+    return os.environ.get("RAMIKY_DATUM") or dt.date.today().isoformat()
 
 
 def font(weight, size):
@@ -70,7 +77,7 @@ def promo_for(cfg, text, title):
     a = cfg["akcia"]
     if not a.get("aktivna"):
         return None
-    today = dt.date.today().isoformat()
+    today = dnes()
     if not (a["od"] <= today <= a["do"]):
         return None
     for r in a["pravidla"]:
@@ -212,12 +219,149 @@ def render(cfg, p, photo, lifestyle):
     return c.convert("RGB")
 
 
+# ---------- novy vzhlad B (modry odznak s vyhodou, bez kodu) ----------
+
+BEZ_MATRACA = ("hilton", "pax", "slim")  # zakladna cena je bez matraca
+
+
+def vyhody_b(p):
+    """Odznak a stitky podla produktu. Nepise nic, co neplati pre danu cenu/variant."""
+    t = p["text"]
+    posch, prist = "poschodov" in t, "pristelk" in t
+    fam_bez = any(re.search(rf"\b{f}\b", t) for f in BEZ_MATRACA)
+    now, base = p["price_now"], p["price_parent"]
+    chips = []
+    if fam_bez:
+        s_matracom = not re.search(r"\bslim\b", t) and now > base + 0.5
+        odznak = ("ÚLOŽNÝ", "priestor")
+        chips.append("matrac v cene" if s_matracom else "výklopný rošt")
+    else:
+        if now < base - 0.5:  # lacnejsi variant = bez matracov, rosty ostavaju
+            odznak = ("ROŠTY", "v cene") if posch or prist else ("DOPRAVA", "zadarmo")
+        elif posch and prist:
+            odznak = ("3 MATRACE", "v cene")
+        elif posch or prist or "hermes" in t:
+            odznak = ("2 MATRACE", "v cene")
+        else:
+            odznak = ("MATRAC", "v cene")
+        if posch and prist:
+            chips.append("3 lôžka v jednej posteli")
+        elif prist:
+            chips.append("2 lôžka v jednej posteli")
+        elif "so zasuvkou" in t:
+            chips.append("s úložnou zásuvkou")
+        elif posch and re.search(r"\b(erik|natural)\b", t):
+            chips.append("neskôr 2 postele")
+        elif "montessori" in t:
+            chips.append("nízka Montessori")
+        elif "uloznym priestorom" in t:
+            chips.append("úložný priestor")
+        elif "domcek" in t:
+            chips.append("domčeková posteľ")
+    if p["skladom"]:
+        chips.append("skladom")
+    if p["doprava"] and odznak[0] != "DOPRAVA":
+        chips.append("doprava zadarmo")
+    return odznak, chips[:3]
+
+
+def orez(img):
+    """Oreze biele okraje fotky, aby bola postel co najvacsia."""
+    if img.mode in ("RGBA", "LA", "P"):
+        img = img.convert("RGBA")
+        bg = Image.new("RGBA", img.size, (255, 255, 255, 255))
+        bg.alpha_composite(img)
+        img = bg
+    img = img.convert("RGB")
+    m = ImageChops.difference(img, Image.new("RGB", img.size, (255, 255, 255))).convert("L")
+    box = m.point(lambda v: 255 if v > 5 else 0).getbbox()
+    return img.crop(box) if box else img
+
+
+def render_b(p, photo):
+    c = Image.new("RGBA", (W, H), (255, 255, 255, 255))
+    paste_contain(c, orez(photo), (60, 272, W - 60, H - 284))
+    d = ImageDraw.Draw(c)
+    d.rectangle((0, H - 264, W, H), fill=CREAM)
+    logo = Image.open(A / "logo.png").convert("RGBA")
+    logo = logo.resize((int(logo.width * 62 / logo.height), 62), Image.LANCZOS)
+    c.alpha_composite(logo, (40, 36))
+    (a1, a2), chips = vyhody_b(p)
+
+    # modry odznak
+    R, cx, cy = 112, W - 150, 150
+    sh = Image.new("RGBA", c.size, (0, 0, 0, 0))
+    ImageDraw.Draw(sh).ellipse((cx - R, cy - R + 10, cx + R, cy + R + 10), fill=(0, 0, 0, 70))
+    c.alpha_composite(sh.filter(ImageFilter.GaussianBlur(14)))
+    q = 2 * R * 4
+    b = Image.new("RGBA", (q, q), (0, 0, 0, 0))
+    e = ImageDraw.Draw(b)
+    e.ellipse((0, 0, q - 1, q - 1), fill="white")
+    e.ellipse((24, 24, q - 25, q - 25), fill=BLUE)
+    fs = 170
+    while e.textlength(a1, font=font(900, fs)) > q * 0.80:
+        fs -= 4
+    e.text((q / 2, q * 0.43), a1, font=font(900, fs), fill="white", anchor="mm")
+    e.text((q / 2, q * 0.62), a2, font=font(800, 120), fill="white", anchor="mm")
+    b = b.rotate(8, resample=Image.BICUBIC).resize((2 * R, 2 * R), Image.LANCZOS)
+    c.alpha_composite(b, (cx - R, cy - R))
+
+    # cena v oranzovej pilulke
+    x, y, t = 44, H - 186, fmt(p["price_now"])
+    d = ImageDraw.Draw(c)
+    if p["price_before"]:
+        f = font(800, 40)
+        s = fmt(p["price_before"])
+        d.text((58, H - 224), s, font=f, fill=GREY, anchor="lm")
+        d.line((58, H - 222, 58 + text_w(d, s, f), H - 222), fill=GREY, width=4)
+    f = font(900, 104 if len(t) <= 5 else 84)
+    w, h = text_w(d, t, f) + 80, 147
+    sh = Image.new("RGBA", c.size, (0, 0, 0, 0))
+    ImageDraw.Draw(sh).rounded_rectangle((x, y + 8, x + w, y + h + 8), h // 2, fill=(150, 80, 0, 90))
+    c.alpha_composite(sh.filter(ImageFilter.GaussianBlur(10)))
+    d = ImageDraw.Draw(c)
+    d.rounded_rectangle((x, y, x + w, y + h), h // 2, fill=PILL)
+    d.text((x + w / 2, y + h / 2 - 2), t, font=f, fill="white", anchor="mm")
+
+    # stitky vpravo
+    f = font(800, 26)
+    left, cy0 = W - 40, H - 132 - (len(chips) * 62 - 12) // 2
+    for i, s in enumerate(chips):
+        cw = 78 + text_w(d, s, f)
+        x0, y0 = W - 40 - cw, cy0 + i * 62
+        left = min(left, x0)
+        d.rounded_rectangle((x0, y0, W - 40, y0 + 50), 25, fill="white")
+        fx, fy = x0 + 20, y0 + 25
+        d.line([(fx, fy), (fx + 7, fy + 8), (fx + 20, fy - 9)], fill=GREEN, width=5, joint="curve")
+        d.text((x0 + 52, y0 + 25), s, font=f, fill=INK, anchor="lm")
+
+    # Snivko medzi cenou a stitkami, ukazuje na cenu
+    room = left - (x + w)
+    if room > 150:
+        sw = int(min(210, room - 16))
+        sn = Image.open(A / "snivko.png").convert("RGBA")
+        sn = sn.resize((sw, int(sn.height * sw / sn.width)), Image.LANCZOS)
+        c.alpha_composite(sn, (int(x + w + (room - sw) / 2), H - 24 - sn.height))
+    d.rectangle((0, 0, W - 1, H - 1), outline=ORANGE, width=14)
+    return c.convert("RGB")
+
+
+def skladom_ids(cfg):
+    """ID produktov s dodanim 0 dni v Heureka feede = naozaj skladom. Pri chybe prazdne (stitok sa nenapise)."""
+    try:
+        root = ET.fromstring(fetch(cfg["heureka_url"], 120))
+        return {s.findtext("ITEM_ID") for s in root.iter("SHOPITEM") if (s.findtext("DELIVERY_DATE") or "").strip() == "0"}
+    except Exception as e:
+        print("upozornenie: skladovost sa nenacitala:", e)
+        return set()
+
+
 def parse_feed(xml_bytes):
     root = ET.fromstring(xml_bytes)
     items = []
     for it in root.iter("item"):
         g = lambda k: (it.find(f"g:{k}", NS).text if it.find(f"g:{k}", NS) is not None else None)
-        items.append({k: g(k) for k in ("id", "title", "price", "sale_price", "image_link", "availability", "product_type", "link")})
+        items.append({k: g(k) for k in ("id", "title", "price", "sale_price", "image_link", "availability", "product_type", "link", "item_group_id")})
     return items
 
 
@@ -231,6 +375,9 @@ def main():
     cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
     xml = Path(args.feed_file).read_bytes() if args.feed_file else fetch(cfg["feed_url"], 120)
     items = parse_feed(xml)
+    novy = bool(cfg.get("novy_vzhlad_od")) and dnes() >= cfg["novy_vzhlad_od"]
+    sklad = skladom_ids(cfg) if novy else set()
+    ceny = {i["id"]: min(v for v in (money(i["price"]), money(i["sale_price"])) if v) for i in items if money(i["price"])}
     if args.only:
         ids = set(args.only.split(","))
         items = [i for i in items if i["id"] in ids]
@@ -257,7 +404,13 @@ def main():
                 "promo": promo_for(cfg, text, title),
                 "chips": chips_for(cfg, text, now, in_stock),
             }
-            img = render(cfg, p, photo, bool(ls_url))
+            if novy and not p["promo"] and not ls_url:
+                parent = it["item_group_id"] or it["id"]
+                p.update(text=norm(title), price_parent=ceny.get(parent, now), skladom=parent in sklad,
+                         doprava=now >= cfg["doprava_zadarmo_od"])
+                img = render_b(p, photo)
+            else:
+                img = render(cfg, p, photo, bool(ls_url))
             safe = re.sub(r"[^A-Za-z0-9_-]", "_", it["id"])
             img.save(OUT / "img" / f"{safe}.jpg", quality=86, optimize=True)
             return (it["id"], f'{cfg["public_base_url"]}/img/{safe}.jpg')
