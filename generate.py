@@ -8,7 +8,7 @@ E-shop sa nemeni - menia sa len obrazky v reklamach.
 Spustenie:  python generate.py [--limit N] [--only ID,ID]
 Vystup:     site/img/<id>.jpg, site/feed.csv, site/index.html
 """
-import argparse, csv, datetime as dt, io, json, os, re, sys, unicodedata
+import argparse, csv, datetime as dt, hashlib, io, json, os, re, sys, unicodedata
 import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
@@ -413,7 +413,9 @@ def main():
                 img = render(cfg, p, photo, bool(ls_url))
             safe = re.sub(r"[^A-Za-z0-9_-]", "_", it["id"])
             img.save(OUT / "img" / f"{safe}.jpg", quality=86, optimize=True)
-            return (it["id"], f'{cfg["public_base_url"]}/img/{safe}.jpg')
+            # verzia podla obsahu: ked sa obrazok zmeni, zmeni sa adresa a Meta si ho stiahne nanovo
+            ver = hashlib.md5((OUT / "img" / f"{safe}.jpg").read_bytes()).hexdigest()[:8]
+            return (it["id"], f'{cfg["public_base_url"]}/img/{safe}.jpg?v={ver}')
         except Exception as e:  # produkt preskocime, v Mete ostane povodny obrazok
             errors.append((it.get("id"), str(e)))
             return None
